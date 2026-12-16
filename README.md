@@ -2,14 +2,16 @@
 
 感熱プリンター`YHK-C304`で画像を印刷する、1ページだけのWebアプリです。画像はブラウザの中で処理し、サーバーには送りません。
 
+<https://8gau8.github.io/yhk-print-web/>
+
 ## 使い方
 
-```sh
-npm install
-npm run dev
-```
+上のページを開き、画像を選んで印刷します。初回は、ブラウザの画面でプリンターを選びます。手元で動かす場合は次のとおりです。
 
-表示されたURLを開き、画像を選んで印刷します。初回は、ブラウザの画面でプリンターを選びます。
+```sh
+pnpm install
+pnpm dev
+```
 
 | ブラウザ | Bluetooth | USB |
 |---|---|---|
@@ -25,8 +27,8 @@ npm run dev
 ## 公開用ファイル
 
 ```sh
-npm test
-npm run build
+pnpm test
+pnpm build
 ```
 
-`dist/`に静的ファイルができます。GitHub Pagesなど、どのフォルダに置いても動きます。
+`dist/`に静的ファイルができます。どのフォルダに置いても動きます。`main`にpushすると、テストとビルドのあとGitHub Pagesに公開されます。
