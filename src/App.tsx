@@ -1,6 +1,6 @@
 import { type ChangeEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { paintDots, renderImage, type Rotation } from './image.ts';
-import { chooseBle, chooseUsb, printBle, printUsb, type Progress } from './printer.ts';
+import { chooseBle, chooseUsb, describeBattery, printBle, printUsb, type Progress } from './printer.ts';
 import { type Dots, DOTS_PER_MM, WIDTH } from './raster.ts';
 
 type Status = { kind: 'busy' | 'done' | 'error'; text: string; progress?: number };
@@ -67,18 +67,19 @@ export function App() {
     const onProgress: Progress = (progress) => setStatus({ kind: 'busy', text: '印刷しています…', progress });
     setStatus({ kind: 'busy', text: '接続しています…' });
     try {
+      let voltage: number;
       if (via === 'usb') {
         const device = await chooseUsb();
         if (!device) return setStatus(undefined);
-        await printUsb(device, dots, onProgress);
+        voltage = await printUsb(device, dots, onProgress);
       } else {
         const device = bleDevice.current ?? (await chooseBle(navigator.bluetooth));
         if (!device) return setStatus(undefined);
         bleDevice.current = null; // Forget it on failure, so the next try asks again.
-        await printBle(device, dots, onProgress);
+        voltage = await printBle(device, dots, onProgress);
         bleDevice.current = device;
       }
-      setStatus({ kind: 'done', text: '印刷しました。' });
+      setStatus({ kind: 'done', text: `印刷しました。${describeBattery(voltage, via)}` });
     } catch (error) {
       setStatus({ kind: 'error', text: messageOf(error) });
     }

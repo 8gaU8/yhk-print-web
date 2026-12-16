@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import { printBle, printUsb } from './printer.ts';
+import { describeBattery, printBle, printUsb, readVoltageBle, readVoltageUsb } from './printer.ts';
 import { buildBlocks, type Dots, toDots, WIDTH } from './raster.ts';
 
 const REPLY = 'HV=V1.0A,SV=V1.01,VOLT=4022mv,DPI=384,';
@@ -12,8 +12,8 @@ beforeEach(() => void vi.useFakeTimers());
 afterEach(() => void vi.useRealTimers());
 
 /** Runs a print to its end without waiting for real timeouts. */
-async function settle(job: Promise<void>): Promise<string> {
-  const result = job.then(() => 'printed', (error: Error) => error.message);
+async function settle(job: Promise<number>): Promise<string> {
+  const result = job.then((voltage) => `${voltage} V`, (error: Error) => error.message);
   await vi.advanceTimersByTimeAsync(120_000);
   return result;
 }
@@ -69,7 +69,7 @@ test('blocks cover every row once, most significant bit first', () => {
 test('USB sends each block only after the last was confirmed', async () => {
   const { device, sent, close } = fakeUsb(3, REPLY);
   const progress: number[] = [];
-  expect(await settle(printUsb(device, new Uint8Array(WIDTH * 250), (value) => progress.push(value)))).toBe('printed');
+  expect(await settle(printUsb(device, new Uint8Array(WIDTH * 250), (value) => progress.push(value)))).toBe('4.022 V');
   expect(sent.map(isStatus)).toEqual([true, false, true, false, true, false, true]);
   expect(progress).toEqual([1 / 3, 2 / 3, 1]);
   expect(close).toHaveBeenCalledOnce();
@@ -88,26 +88,52 @@ test('USB sends no image to a device that does not identify itself', async () =>
   expect(sent.every(isStatus)).toBe(true);
 });
 
-test.each([[REPLY, 'printed'], ['err:\u0080', '完了の返事'], ['', '完了の返事']])(
+function fakeBle(reply: string) {
+  const sent: number[] = [];
+  const input = Object.assign(new EventTarget(), { value: undefined as DataView | undefined, startNotifications: async () => {} });
+  const output = {
+    writeValueWithResponse: async (data: Uint8Array) => {
+      expect(data.length).toBeLessThanOrEqual(180);
+      sent.push(...data);
+      if (reply && STATUS.every((byte, i) => sent.at(i - 3) === byte)) {
+        input.value = bytes(reply);
+        input.dispatchEvent(new Event('characteristicvaluechanged'));
+      }
+    },
+  };
+  const service = { getCharacteristic: async (id: string) => (id.includes('-8841-') ? output : input) };
+  const gatt = { connect: async () => ({ getPrimaryService: async () => service }), disconnect: vi.fn() };
+  return { device: { gatt } as unknown as BluetoothDevice, sent, gatt };
+}
+
+test.each([[REPLY, '4.022 V'], ['err:\u0080', '完了の返事'], ['', '完了の返事']])(
   'Bluetooth sends one raster in small writes and checks the reply %j',
   async (reply, expected) => {
-    const sent: number[] = [];
-    const input = Object.assign(new EventTarget(), { value: undefined as DataView | undefined, startNotifications: async () => {} });
-    const output = {
-      writeValueWithResponse: async (data: Uint8Array) => {
-        expect(data.length).toBeLessThanOrEqual(180);
-        sent.push(...data);
-        if (reply && STATUS.every((byte, i) => sent.at(i - 3) === byte)) {
-          input.value = bytes(reply);
-          input.dispatchEvent(new Event('characteristicvaluechanged'));
-        }
-      },
-    };
-    const service = { getCharacteristic: async (id: string) => (id.includes('-8841-') ? output : input) };
-    const gatt = { connect: async () => ({ getPrimaryService: async () => service }), disconnect: vi.fn() };
+    const { device, sent, gatt } = fakeBle(reply);
     const dots = new Uint8Array(WIDTH * 250);
-    expect(await settle(printBle({ gatt } as unknown as BluetoothDevice, dots, ignore))).toContain(expected);
+    expect(await settle(printBle(device, dots, ignore))).toContain(expected);
     expect(sent).toEqual([...buildBlocks(dots, 250)[0]!, ...STATUS]);
     expect(gatt.disconnect).toHaveBeenCalledOnce();
   },
 );
+
+test('reading the voltage sends nothing but the status query', async () => {
+  const usb = fakeUsb(0);
+  expect(await settle(readVoltageUsb(usb.device))).toBe('4.022 V');
+  expect(usb.sent.map((data) => [...data])).toEqual([STATUS]);
+  const ble = fakeBle(REPLY);
+  expect(await settle(readVoltageBle(ble.device))).toBe('4.022 V');
+  expect(ble.sent).toEqual(STATUS);
+});
+
+test('the battery is judged only when USB is not feeding it', () => {
+  expect([4.1, 3.7, 3.69, 3.5, 3.49].map((voltage) => describeBattery(voltage, 'ble'))).toEqual([
+    '電池は十分です（4.10V）。',
+    '電池は十分です（3.70V）。',
+    '電池は少なめです（3.69V）。',
+    '電池は少なめです（3.50V）。',
+    '電池が残りわずかです。充電してください（3.49V）。',
+  ]);
+  expect(describeBattery(3.4, 'usb')).toContain('3.40V');
+  expect(describeBattery(4.2, 'usb')).not.toContain('十分');
+});

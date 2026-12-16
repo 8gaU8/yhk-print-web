@@ -43,18 +43,32 @@ class Replies {
       };
       const timer = setTimeout(finish, timeoutMs);
       this.#changed = () => {
-        if (/VOLT=|err:/.test(this.#text)) finish();
+        if (/VOLT=\d+mv|err:/.test(this.#text)) finish();
       };
       this.#changed();
     });
   }
 }
 
-function checkReply(reply: string): void {
-  if (reply.includes('VOLT=')) return;
+/** The battery voltage in a status reply. Any other reply means the data did not arrive. */
+function voltageIn(reply: string): number {
+  const match = /VOLT=(\d+)mv/.exec(reply);
+  if (match) return Number(match[1]) / 1000;
   throw new PrintError(
     'プリンターから完了の返事がありません。紙を確認し、反応しないときは電源を入れ直してください。',
   );
+}
+
+/**
+ * The printer reports only a voltage. The limits assume one lithium-ion cell and are
+ * provisional: this printer has not been observed below 4.0 V.
+ */
+export function describeBattery(voltage: number, via: 'usb' | 'ble'): string {
+  const volts = `${voltage.toFixed(2)}V`;
+  if (via === 'usb') return `電池の電圧は${volts}です（USB接続中は高めに出ることがあります）。`;
+  if (voltage < 3.5) return `電池が残りわずかです。充電してください（${volts}）。`;
+  if (voltage < 3.7) return `電池は少なめです（${volts}）。`;
+  return `電池は十分です（${volts}）。`;
 }
 
 const isCancelled = (error: unknown) => error instanceof DOMException && error.name === 'NotFoundError';
@@ -93,7 +107,10 @@ export async function chooseBle(bluetooth: Bluetooth): Promise<BluetoothDevice |
   }
 }
 
-export async function printUsb(device: USBDevice, dots: Dots, onProgress: Progress): Promise<void> {
+/** Sends data and resolves with the battery voltage once the printer has handled it. */
+type Send = (data: Uint8Array<ArrayBuffer>, timeoutMs: number) => Promise<number>;
+
+async function withUsb(device: USBDevice, job: (send: Send, voltage: number) => Promise<number>): Promise<number> {
   await device.open();
   try {
     if (!device.configuration) await device.selectConfiguration(1);
@@ -120,22 +137,21 @@ export async function printUsb(device: USBDevice, dots: Dots, onProgress: Progre
     // A late reply to a failed job must not confirm this one.
     while (await replies.next(150));
     await write(STATUS);
-    if (!(await replies.next(5_000)).includes('VOLT=')) {
+    const hello = await replies.next(5_000);
+    if (!hello.includes('VOLT=')) {
       throw new PrintError('USB機器がYHK-C304として応答しません。プリンターの電源を入れ直してください。');
     }
-    const blocks = buildBlocks(dots, USB_BLOCK_LINES);
-    for (const [index, block] of blocks.entries()) {
-      await write(block);
+    return await job(async (data, timeoutMs) => {
+      await write(data);
       await write(STATUS);
-      checkReply(await replies.next(15_000));
-      onProgress((index + 1) / blocks.length);
-    }
+      return voltageIn(await replies.next(timeoutMs));
+    }, voltageIn(hello));
   } finally {
     await device.close().catch(() => {}); // Already closed if unplugged.
   }
 }
 
-export async function printBle(device: BluetoothDevice, dots: Dots, onProgress: Progress): Promise<void> {
+async function withBle(device: BluetoothDevice, data: Uint8Array, onProgress: Progress): Promise<number> {
   if (!device.gatt) throw new PrintError('このBluetooth機器には接続できません。');
   try {
     const server = await device.gatt.connect();
@@ -146,15 +162,33 @@ export async function printBle(device: BluetoothDevice, dots: Dots, onProgress: 
     input.addEventListener('characteristicvaluechanged', () => input.value && replies.push(input.value));
     await input.startNotifications();
 
-    const [job] = buildBlocks(dots, dots.length / WIDTH);
-    const data = new Uint8Array([...job!, ...STATUS]);
-    for (let start = 0; start < data.length; start += BLE_CHUNK) {
+    const message = new Uint8Array([...data, ...STATUS]);
+    for (let start = 0; start < message.length; start += BLE_CHUNK) {
       // Unacknowledged writes overrun the printer and cut long images short.
-      await output.writeValueWithResponse(data.slice(start, start + BLE_CHUNK));
-      onProgress(Math.min(1, (start + BLE_CHUNK) / data.length));
+      await output.writeValueWithResponse(message.slice(start, start + BLE_CHUNK));
+      onProgress(Math.min(1, (start + BLE_CHUNK) / message.length));
     }
-    checkReply(await replies.next(10_000 + data.length));
+    return voltageIn(await replies.next(10_000 + message.length));
   } finally {
     device.gatt.disconnect();
   }
 }
+
+/** Prints and resolves with the battery voltage measured at the end. */
+export const printUsb = (device: USBDevice, dots: Dots, onProgress: Progress): Promise<number> =>
+  withUsb(device, async (send, voltage) => {
+    const blocks = buildBlocks(dots, USB_BLOCK_LINES);
+    for (const [index, block] of blocks.entries()) {
+      voltage = await send(block, 15_000);
+      onProgress((index + 1) / blocks.length);
+    }
+    return voltage;
+  });
+
+/** Prints and resolves with the battery voltage measured at the end. */
+export const printBle = (device: BluetoothDevice, dots: Dots, onProgress: Progress): Promise<number> =>
+  withBle(device, buildBlocks(dots, dots.length / WIDTH)[0]!, onProgress);
+
+export const readVoltageUsb = (device: USBDevice): Promise<number> => withUsb(device, async (_, voltage) => voltage);
+
+export const readVoltageBle = (device: BluetoothDevice): Promise<number> => withBle(device, new Uint8Array(), () => {});

@@ -35,6 +35,7 @@ node cli/main.ts photo.jpg --via ble              # 接続を指定（usb、ble�
 node cli/main.ts photo.jpg --rotate 90            # 時計回りに回転
 node cli/main.ts qr.png --no-dither               # 文字やQRコード向け
 node cli/main.ts photo.jpg --preview preview.png  # 印刷せず、仕上がりを画像で保存
+node cli/main.ts --status                         # 印刷せず、電池の電圧を表示
 ```
 
 どのフォルダからでも使うには、PATHの通った場所にリンクを置きます。
@@ -42,6 +43,10 @@ node cli/main.ts photo.jpg --preview preview.png  # 印刷せず、仕上がり�
 ```sh
 ln -s "$PWD/cli/main.ts" ~/.local/bin/yhk-print-node
 ```
+
+## 電池の表示
+
+印刷が終わると、電池の電圧と目安を表示します。プリンターは残量（%）を返さないので、電圧から判定しています。3.7V未満を「少なめ」、3.5V未満を「残りわずか」とする境目は、一般的なリチウムイオン電池をもとにした仮の値です。USB接続中は電圧が高めに出る可能性があるため、判定しません。
 
 ## 構成
 

@@ -1,15 +1,26 @@
 #!/usr/bin/env node
 import { parseArgs } from 'node:util';
-import { chooseBle, findUsb, printBle, PrintError, printUsb } from '../src/printer.ts';
+import {
+  chooseBle,
+  describeBattery,
+  findUsb,
+  printBle,
+  PrintError,
+  printUsb,
+  readVoltageBle,
+  readVoltageUsb,
+} from '../src/printer.ts';
 import { DOTS_PER_MM, WIDTH } from '../src/raster.ts';
 import { readImage, saveImage } from './image.ts';
 
 const USAGE = `使い方: yhk-print-node 画像 [オプション]
+        yhk-print-node --status [--via auto|usb|ble]
 
   --via auto|usb|ble      接続方法。autoはUSBがつながっていればUSB、なければBluetooth（既定）
   --rotate 0|90|180|270   時計回りの回転
   --no-dither             濃淡を点で表現しない。文字やQRコード向け
   --preview ファイル      印刷せず、仕上がりを画像で保存
+  --status                印刷せず、電池の電圧を表示
   --help                  この説明を表示`;
 
 const MAX_HEIGHT = 0xffff; // The raster command counts rows in 16 bits.
@@ -22,17 +33,20 @@ function readArguments() {
       rotate: { type: 'string', default: '0' },
       'no-dither': { type: 'boolean', default: false },
       preview: { type: 'string' },
+      status: { type: 'boolean', default: false },
       help: { type: 'boolean', default: false },
     },
   });
-  const [path] = positionals;
   if (values.help) return null;
-  if (!path || positionals.length > 1) throw new PrintError('画像を1つ指定してください。使い方は --help で確認できます。');
+  if (positionals.length !== (values.status ? 0 : 1)) {
+    if (values.status) throw new PrintError('--statusに画像は指定できません。');
+    throw new PrintError('画像を1つ指定してください。使い方は --help で確認できます。');
+  }
   if (!['auto', 'usb', 'ble'].includes(values.via)) throw new PrintError('--viaにはauto、usb、bleのどれかを指定してください。');
   if (!['0', '90', '180', '270'].includes(values.rotate)) {
     throw new PrintError('--rotateには0、90、180、270のどれかを指定してください。');
   }
-  return { ...values, path };
+  return { ...values, path: positionals[0] };
 }
 
 // Loaded only when needed: macOS may ask for Bluetooth permission as it starts.
@@ -47,9 +61,23 @@ async function openBle(): Promise<BluetoothDevice> {
   return device;
 }
 
+/** The USB printer, or undefined to use Bluetooth. */
+async function openUsb(via: string): Promise<USBDevice | undefined> {
+  if (via === 'ble') return undefined;
+  const { WebUSB } = await import('usb');
+  const device = await findUsb(new WebUSB({ allowAllDevices: true }));
+  if (!device && via === 'usb') throw new PrintError('USBでYHK-C304が見つかりません。');
+  return device;
+}
+
 async function main(): Promise<void> {
   const options = readArguments();
   if (!options) return console.log(USAGE);
+  if (!options.path) {
+    const device = await openUsb(options.via);
+    const voltage = device ? await readVoltageUsb(device) : await readVoltageBle(await openBle());
+    return console.log(describeBattery(voltage, device ? 'usb' : 'ble'));
+  }
 
   const dots = await readImage(options.path, Number(options.rotate), !options['no-dither']);
   const height = dots.length / WIDTH;
@@ -63,16 +91,12 @@ async function main(): Promise<void> {
   const onProgress = (fraction: number) => {
     if (process.stdout.isTTY) process.stdout.write(`\r${Math.round(fraction * 100)}%${fraction === 1 ? '\n' : ''}`);
   };
-  let usbDevice: USBDevice | undefined;
-  if (options.via !== 'ble') {
-    const { WebUSB } = await import('usb');
-    usbDevice = await findUsb(new WebUSB({ allowAllDevices: true }));
-    if (!usbDevice && options.via === 'usb') throw new PrintError('USBでYHK-C304が見つかりません。');
-  }
+  const usbDevice = await openUsb(options.via);
   console.log(`${usbDevice ? 'USB' : 'Bluetooth'}で印刷します（${size}）。`);
-  if (usbDevice) await printUsb(usbDevice, dots, onProgress);
-  else await printBle(await openBle(), dots, onProgress);
-  console.log('印刷しました。');
+  const voltage = usbDevice
+    ? await printUsb(usbDevice, dots, onProgress)
+    : await printBle(await openBle(), dots, onProgress);
+  console.log(`印刷しました。${describeBattery(voltage, usbDevice ? 'usb' : 'ble')}`);
 }
 
 try {
