@@ -13,7 +13,7 @@ npm run dev
 
 | ブラウザ | Bluetooth | USB |
 |---|---|---|
-| Chrome（Mac） | ○ | 未確認 |
+| Chrome（Mac） | ○ | ○ |
 | Chrome（Android） | 未確認 | 未確認 |
 | Bluefy（iPhone、iPad） | 未確認 | × |
 | Safari、Firefox | × | × |
