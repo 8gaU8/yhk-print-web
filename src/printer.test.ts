@@ -47,14 +47,27 @@ function fakeUsb(blocks: number, stale = '') {
 
 test('without dithering dots follow the 50% threshold', () => {
   const row = Array.from({ length: WIDTH }, (_, x) => (x < 100 ? 127 : 128));
-  const dots = toDots(row.flatMap((value) => [value, value, value, 255]), false);
+  const dots = toDots(row.flatMap((value) => [value, value, value, 255]), 'plain');
   expect(dots.indexOf(0)).toBe(100);
   expect(dots.lastIndexOf(1)).toBe(99);
 });
 
 test('dithering keeps the average brightness', () => {
-  const dots = toDots(new Array(WIDTH * 100).fill([191, 191, 191, 255]).flat(), true);
+  const dots = toDots(new Array(WIDTH * 100).fill([191, 191, 191, 255]).flat(), 'dither');
   expect(dots.reduce((sum, dot) => sum + dot, 0) / dots.length).toBeCloseTo(0.25, 1);
+});
+
+test.each([0.5, 1, 1.5, 5])('halftone at %s mm keeps the brightness', (spacing) => {
+  for (const level of [0, 64, 128, 191, 255]) {
+    const dots = toDots(new Array(WIDTH * 792).fill([level, level, level, 255]).flat(), spacing);
+    const white = 255 * (1 - dots.reduce((sum, dot) => sum + dot, 0) / dots.length);
+    expect(Math.abs(white - level)).toBeLessThan(8); // 36 steps at 0.5 mm
+  }
+});
+
+test('halftone makes separate dots on a diagonal grid', () => {
+  const dots = toDots(new Array(WIDTH * 22).fill([230, 230, 230, 255]).flat(), 1);
+  expect([dots[0], dots[5], dots[11]]).toEqual([1, 0, 1]);
 });
 
 test('blocks cover every row once, most significant bit first', () => {

@@ -23,6 +23,7 @@ body {
 
 main {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 20px;
   width: min(100%, 440px);
   margin: 0 auto;
@@ -53,7 +54,6 @@ header button {
 
 header p,
 figcaption,
-small,
 .picker span {
   color: var(--muted);
   font-size: 14px;
@@ -129,14 +129,24 @@ figcaption {
 }
 
 .options label {
-  display: grid;
-  grid-template-columns: auto 1fr;
-  column-gap: 8px;
-  line-height: 1.4;
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  white-space: nowrap;
 }
 
-.options small {
-  grid-column: 2;
+select {
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: inherit;
+  font: inherit;
 }
 
 .print {

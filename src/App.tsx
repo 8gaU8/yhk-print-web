@@ -9,7 +9,15 @@ import {
   printUsb,
   type Progress,
 } from './printer.ts';
-import { type Dots, DOTS_PER_MM, WIDTH } from './raster.ts';
+import { type Dots, DOTS_PER_MM, type Tone, WIDTH } from './raster.ts';
+
+const TONES: [label: string, tone: Tone][] = [
+  ['細かい点（写真向け）', 'dither'],
+  ['網点・小', 0.75],
+  ['網点・中', 1],
+  ['網点・大', 1.5],
+  ['なし（文字、QRコード向け）', 'plain'],
+];
 
 type Status = { kind: 'busy' | 'done' | 'error'; text: string; progress?: number };
 
@@ -21,7 +29,7 @@ const messageOf = (error: unknown) => (error instanceof Error ? error.message : 
 export function App() {
   const [image, setImage] = useState<ImageBitmap>();
   const [rotation, setRotation] = useState<Rotation>(0);
-  const [dither, setDither] = useState(true);
+  const [tone, setTone] = useState<Tone>('dither');
   const [status, setStatus] = useState<Status>();
   const [connection, setConnection] = useState<BleConnection>(); // Kept open by the connect button.
   const bleDevice = useRef<BluetoothDevice>(null); // Remembered so reprints skip the chooser.
@@ -31,11 +39,11 @@ export function App() {
   const rendered = useMemo((): { dots?: Dots; error?: string } => {
     if (!image) return {};
     try {
-      return { dots: renderImage(image, rotation, dither) };
+      return { dots: renderImage(image, rotation, tone) };
     } catch (error) {
       return { error: messageOf(error) };
     }
-  }, [image, rotation, dither]);
+  }, [image, rotation, tone]);
   const { dots } = rendered;
 
   useEffect(() => {
@@ -163,9 +171,18 @@ export function App() {
               90°回転
             </button>
             <label>
-              <input type="checkbox" checked={dither} disabled={busy} onChange={(event) => setDither(event.target.checked)} />
-              濃淡を点で表現
-              <small>文字やQRコードではオフ</small>
+              濃淡
+              <select
+                value={TONES.findIndex(([, value]) => value === tone)}
+                disabled={busy}
+                onChange={(event) => setTone(TONES[Number(event.target.value)]![1])}
+              >
+                {TONES.map(([label], index) => (
+                  <option key={label} value={index}>
+                    {label}
+                  </option>
+                ))}
+              </select>
             </label>
           </div>
 

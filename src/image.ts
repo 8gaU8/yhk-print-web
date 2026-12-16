@@ -1,11 +1,11 @@
-import { type Dots, toDots, WIDTH } from './raster.ts';
+import { type Dots, toDots, type Tone, WIDTH } from './raster.ts';
 
 const MAX_HEIGHT = 16_000; // dots, 2 m; browsers refuse much taller canvases
 
 export type Rotation = 0 | 90 | 180 | 270;
 
 /** Scale the image to the full paper width and convert it to printer dots. */
-export function renderImage(image: ImageBitmap, rotation: Rotation, dither: boolean): Dots {
+export function renderImage(image: ImageBitmap, rotation: Rotation, tone: Tone): Dots {
   const sideways = rotation % 180 !== 0;
   const [width, height] = sideways ? [image.height, image.width] : [image.width, image.height];
   const scale = WIDTH / width;
@@ -23,7 +23,7 @@ export function renderImage(image: ImageBitmap, rotation: Rotation, dither: bool
   context.rotate((rotation * Math.PI) / 180);
   context.scale(scale, scale);
   context.drawImage(image, -image.width / 2, -image.height / 2);
-  return toDots(context.getImageData(0, 0, WIDTH, rows).data, dither);
+  return toDots(context.getImageData(0, 0, WIDTH, rows).data, tone);
 }
 
 export function paintDots(canvas: HTMLCanvasElement, dots: Dots): void {

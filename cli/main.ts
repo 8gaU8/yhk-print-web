@@ -10,16 +10,17 @@ import {
   printUsb,
   readVoltageUsb,
 } from '../src/printer.ts';
-import { DOTS_PER_MM, WIDTH } from '../src/raster.ts';
+import { DOTS_PER_MM, type Tone, WIDTH } from '../src/raster.ts';
 import { readImage, saveImage } from './image.ts';
 
 const USAGE = `使い方: yhk-print-node 画像 [オプション]
-        yhk-print-node --connect [--rotate 角度] [--no-dither]
+        yhk-print-node --connect [--rotate 角度] [--no-dither | --halftone 間隔]
         yhk-print-node --status [--via auto|usb|ble]
 
   --via auto|usb|ble      接続方法。autoはUSBがつながっていればUSB、なければBluetooth（既定）
   --rotate 0|90|180|270   時計回りの回転
   --no-dither             濃淡を点で表現しない。文字やQRコード向け
+  --halftone 間隔         丸い網点で表現。間隔は0.5〜5mmで、1前後が目安
   --preview ファイル      印刷せず、仕上がりを画像で保存
   --connect               Bluetoothでつないだまま、入力した画像を次々に印刷
   --status                印刷せず、電池の電圧を表示
@@ -34,6 +35,7 @@ function readArguments() {
       via: { type: 'string', default: 'auto' },
       rotate: { type: 'string', default: '0' },
       'no-dither': { type: 'boolean', default: false },
+      halftone: { type: 'string' },
       preview: { type: 'string' },
       connect: { type: 'boolean', default: false },
       status: { type: 'boolean', default: false },
@@ -53,7 +55,15 @@ function readArguments() {
   if (!['0', '90', '180', '270'].includes(values.rotate)) {
     throw new PrintError('--rotateには0、90、180、270のどれかを指定してください。');
   }
-  return { ...values, path: positionals[0] };
+  const spacing = Number(values.halftone);
+  if (values.halftone !== undefined && !(spacing >= 0.5 && spacing <= 5)) {
+    throw new PrintError('--halftoneには0.5から5（mm）を指定してください。');
+  }
+  if (values.halftone !== undefined && values['no-dither']) {
+    throw new PrintError('--halftoneと--no-ditherは一緒に使えません。');
+  }
+  const tone: Tone = values.halftone !== undefined ? spacing : values['no-dither'] ? 'plain' : 'dither';
+  return { ...values, tone, path: positionals[0] };
 }
 
 type Options = NonNullable<ReturnType<typeof readArguments>>;
@@ -80,7 +90,7 @@ async function openUsb(via: string): Promise<USBDevice | undefined> {
 }
 
 async function load(path: string, options: Options) {
-  const dots = await readImage(path, Number(options.rotate), !options['no-dither']);
+  const dots = await readImage(path, Number(options.rotate), options.tone);
   const height = dots.length / WIDTH;
   const size = `${WIDTH / DOTS_PER_MM} × ${Math.round(height / DOTS_PER_MM)} mm`;
   if (!options.preview && height > MAX_HEIGHT) throw new PrintError(`画像が縦に長すぎます（${size}）。`);

@@ -22,21 +22,21 @@ beforeAll(async () => {
 afterAll(() => rm(folder, { recursive: true }));
 
 test('fills the paper width and leaves transparent areas white', async () => {
-  const dots = await readImage(image, 0, false);
+  const dots = await readImage(image, 0, 'plain');
   expect(dots.length).toBe(WIDTH * 192);
   const row = dots.slice(WIDTH * 96, WIDTH * 97);
   expect([row[0], row[90], row[102], row[383]]).toEqual([1, 1, 0, 0]);
 });
 
 test('rotates clockwise', async () => {
-  const dots = await readImage(image, 90, false);
+  const dots = await readImage(image, 90, 'plain');
   expect(dots.length).toBe(WIDTH * 768);
   expect([dots[200], dots[WIDTH * 767 + 200]]).toEqual([1, 0]);
 });
 
 test('the preview shows exactly the printed dots', async () => {
-  const dots = await readImage(image, 0, true);
+  const dots = await readImage(image, 0, 'dither');
   const preview = join(folder, 'preview.png');
   await saveImage(preview, dots);
-  expect(await readImage(preview, 0, false)).toEqual(dots);
+  expect(await readImage(preview, 0, 'plain')).toEqual(dots);
 });
