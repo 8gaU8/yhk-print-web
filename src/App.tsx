@@ -1,0 +1,154 @@
+import { type ChangeEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { paintDots, renderImage, type Rotation } from './image';
+import { chooseBle, chooseUsb, printBle, printUsb, type Progress } from './printer';
+import { type Dots, DOTS_PER_MM, WIDTH } from './raster';
+
+type Status = { kind: 'busy' | 'done' | 'error'; text: string; progress?: number };
+
+const hasBle = 'bluetooth' in navigator;
+const hasUsb = 'usb' in navigator;
+
+const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+export function App() {
+  const [image, setImage] = useState<ImageBitmap>();
+  const [rotation, setRotation] = useState<Rotation>(0);
+  const [dither, setDither] = useState(true);
+  const [status, setStatus] = useState<Status>();
+  const bleDevice = useRef<BluetoothDevice>(null); // Remembered so reprints skip the chooser.
+  const preview = useRef<HTMLCanvasElement>(null);
+  const busy = status?.kind === 'busy';
+
+  const rendered = useMemo((): { dots?: Dots; error?: string } => {
+    if (!image) return {};
+    try {
+      return { dots: renderImage(image, rotation, dither) };
+    } catch (error) {
+      return { error: messageOf(error) };
+    }
+  }, [image, rotation, dither]);
+  const { dots } = rendered;
+
+  useEffect(() => {
+    if (dots && preview.current) paintDots(preview.current, dots);
+  }, [dots]);
+
+  const open = async (file: File | undefined) => {
+    if (!file) return;
+    try {
+      setImage(await createImageBitmap(file));
+      setRotation(0);
+      setStatus(undefined);
+    } catch {
+      setStatus({ kind: 'error', text: 'この画像は開けません。PNGかJPEGで試してください。' });
+    }
+  };
+
+  useEffect(() => {
+    if (busy) return;
+    const onPaste = (event: ClipboardEvent) => void open(event.clipboardData?.files[0]);
+    const onDrop = (event: DragEvent) => {
+      event.preventDefault();
+      void open(event.dataTransfer?.files[0]);
+    };
+    const onDragOver = (event: DragEvent) => event.preventDefault();
+    addEventListener('paste', onPaste);
+    addEventListener('drop', onDrop);
+    addEventListener('dragover', onDragOver);
+    return () => {
+      removeEventListener('paste', onPaste);
+      removeEventListener('drop', onDrop);
+      removeEventListener('dragover', onDragOver);
+    };
+  }, [busy]);
+
+  const print = async (via: 'usb' | 'ble') => {
+    if (!dots) return;
+    const onProgress: Progress = (progress) => setStatus({ kind: 'busy', text: '印刷しています…', progress });
+    setStatus({ kind: 'busy', text: '接続しています…' });
+    try {
+      if (via === 'usb') {
+        const device = await chooseUsb();
+        if (!device) return setStatus(undefined);
+        await printUsb(device, dots, onProgress);
+      } else {
+        const device = bleDevice.current ?? (await chooseBle());
+        if (!device) return setStatus(undefined);
+        bleDevice.current = null; // Forget it on failure, so the next try asks again.
+        await printBle(device, dots, onProgress);
+        bleDevice.current = device;
+      }
+      setStatus({ kind: 'done', text: '印刷しました。' });
+    } catch (error) {
+      setStatus({ kind: 'error', text: messageOf(error) });
+    }
+  };
+
+  const pick = (event: ChangeEvent<HTMLInputElement>) => {
+    void open(event.target.files?.[0]);
+    event.target.value = ''; // Lets the same file be picked again.
+  };
+
+  return (
+    <main>
+      <header>
+        <h1>YHK Print</h1>
+        <p>YHK-C304で画像を印刷</p>
+      </header>
+
+      <label className={image ? 'picker compact' : 'picker'}>
+        <input type="file" accept="image/*" onChange={pick} disabled={busy} />
+        <strong>{image ? '別の画像を選ぶ' : '画像を選ぶ'}</strong>
+        {!image && <span>ドラッグや貼り付けでも開けます</span>}
+      </label>
+
+      {dots && (
+        <>
+          <figure>
+            <div className="paper">
+              <canvas ref={preview} role="img" aria-label="印刷の仕上がり" />
+            </div>
+            <figcaption>
+              {WIDTH / DOTS_PER_MM} × {Math.round(dots.length / WIDTH / DOTS_PER_MM)} mm
+            </figcaption>
+          </figure>
+
+          <div className="options">
+            <button type="button" disabled={busy} onClick={() => setRotation(((rotation + 90) % 360) as Rotation)}>
+              90°回転
+            </button>
+            <label>
+              <input type="checkbox" checked={dither} disabled={busy} onChange={(event) => setDither(event.target.checked)} />
+              濃淡を点で表現
+              <small>文字やQRコードではオフ</small>
+            </label>
+          </div>
+
+          <div className="print">
+            {hasUsb && (
+              <button type="button" disabled={busy} onClick={() => print('usb')}>
+                USBで印刷
+              </button>
+            )}
+            {hasBle && (
+              <button type="button" disabled={busy} onClick={() => print('ble')}>
+                Bluetoothで印刷
+              </button>
+            )}
+          </div>
+        </>
+      )}
+
+      {busy && <progress value={status.progress} aria-label="印刷の進み具合" />}
+      <p className={`status ${status?.kind ?? ''}`} role="status">
+        {rendered.error ?? status?.text}
+      </p>
+
+      {!hasUsb && !hasBle && (
+        <p className="notice">
+          このブラウザからは印刷できません。パソコンとAndroidではChromeかEdge、iPhoneとiPadではBluefyというアプリで、このページを開いてください。
+        </p>
+      )}
+    </main>
+  );
+}

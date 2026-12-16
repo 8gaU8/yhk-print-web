@@ -1,0 +1,113 @@
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { printBle, printUsb } from './printer';
+import { buildBlocks, type Dots, toDots, WIDTH } from './raster';
+
+const REPLY = 'HV=V1.0A,SV=V1.01,VOLT=4022mv,DPI=384,';
+const STATUS = [0x1e, 0x47, 0x03];
+const bytes = (text: string) => new DataView(new TextEncoder().encode(text).buffer);
+const isStatus = (data: Uint8Array) => data.length === 3 && STATUS.every((byte, i) => data[i] === byte);
+const ignore = () => {};
+
+beforeEach(() => void vi.useFakeTimers());
+afterEach(() => void vi.useRealTimers());
+
+/** Runs a print to its end without waiting for real timeouts. */
+async function settle(job: Promise<void>): Promise<string> {
+  const result = job.then(() => 'printed', (error: Error) => error.message);
+  await vi.advanceTimersByTimeAsync(120_000);
+  return result;
+}
+
+/** A printer that answers status queries until it has seen `blocks` rasters. */
+function fakeUsb(blocks: number, stale = '') {
+  const sent: Uint8Array[] = [];
+  const queue = stale ? [stale] : [];
+  let wake = ignore;
+  const endpoints = ['in', 'out'].map((direction) => ({ direction, type: 'bulk', endpointNumber: 2 }));
+  const device = {
+    configuration: { interfaces: [{ interfaceNumber: 0, alternate: { interfaceClass: 7, endpoints } }] },
+    open: async () => {},
+    close: vi.fn(async () => {}),
+    claimInterface: async () => {},
+    transferIn: async () => {
+      while (!queue.length) await new Promise<void>((resolve) => (wake = resolve));
+      return { status: 'ok', data: bytes(queue.shift()!) };
+    },
+    transferOut: async (_: number, data: Uint8Array) => {
+      sent.push(data);
+      if (isStatus(data) && sent.filter((item) => !isStatus(item)).length <= blocks) {
+        queue.push(REPLY);
+        wake();
+      }
+      return { status: 'ok' };
+    },
+  };
+  return { device: device as unknown as USBDevice, sent, close: device.close };
+}
+
+test('without dithering dots follow the 50% threshold', () => {
+  const row = Array.from({ length: WIDTH }, (_, x) => (x < 100 ? 127 : 128));
+  const dots = toDots(row.flatMap((value) => [value, value, value, 255]), false);
+  expect(dots.indexOf(0)).toBe(100);
+  expect(dots.lastIndexOf(1)).toBe(99);
+});
+
+test('dithering keeps the average brightness', () => {
+  const dots = toDots(new Array(WIDTH * 100).fill([191, 191, 191, 255]).flat(), true);
+  expect(dots.reduce((sum, dot) => sum + dot, 0) / dots.length).toBeCloseTo(0.25, 1);
+});
+
+test('blocks cover every row once, most significant bit first', () => {
+  const dots: Dots = new Uint8Array(WIDTH * 250);
+  dots[0] = dots[WIDTH * 249 + 383] = 1;
+  const blocks = buildBlocks(dots, 120);
+  expect([...blocks[0]!.slice(0, 15)]).toEqual([0x1b, 0x40, 0x1d, 0x49, 0xf0, 15, 0x1d, 0x76, 0x30, 0, 48, 0, 120, 0, 0x80]);
+  expect(blocks.map((block) => block.length)).toEqual([6 + 8 + 5760, 8 + 5760, 8 + 480 + 4]);
+  expect([...blocks[2]!.slice(-5)]).toEqual([1, 10, 10, 10, 10]);
+});
+
+test('USB sends each block only after the last was confirmed', async () => {
+  const { device, sent, close } = fakeUsb(3, REPLY);
+  const progress: number[] = [];
+  expect(await settle(printUsb(device, new Uint8Array(WIDTH * 250), (value) => progress.push(value)))).toBe('printed');
+  expect(sent.map(isStatus)).toEqual([true, false, true, false, true, false, true]);
+  expect(progress).toEqual([1 / 3, 2 / 3, 1]);
+  expect(close).toHaveBeenCalledOnce();
+});
+
+test('USB stops at the first unconfirmed block', async () => {
+  const { device, sent, close } = fakeUsb(1);
+  expect(await settle(printUsb(device, new Uint8Array(WIDTH * 250), ignore))).toContain('完了の返事がありません');
+  expect(sent.filter((data) => !isStatus(data))).toHaveLength(2);
+  expect(close).toHaveBeenCalledOnce();
+});
+
+test('USB sends no image to a device that does not identify itself', async () => {
+  const { device, sent } = fakeUsb(-1);
+  expect(await settle(printUsb(device, new Uint8Array(WIDTH), ignore))).toContain('YHK-C304として応答しません');
+  expect(sent.every(isStatus)).toBe(true);
+});
+
+test.each([[REPLY, 'printed'], ['err:\u0080', '完了の返事'], ['', '完了の返事']])(
+  'Bluetooth sends one raster in small writes and checks the reply %j',
+  async (reply, expected) => {
+    const sent: number[] = [];
+    const input = Object.assign(new EventTarget(), { value: undefined as DataView | undefined, startNotifications: async () => {} });
+    const output = {
+      writeValueWithResponse: async (data: Uint8Array) => {
+        expect(data.length).toBeLessThanOrEqual(180);
+        sent.push(...data);
+        if (reply && STATUS.every((byte, i) => sent.at(i - 3) === byte)) {
+          input.value = bytes(reply);
+          input.dispatchEvent(new Event('characteristicvaluechanged'));
+        }
+      },
+    };
+    const service = { getCharacteristic: async (id: string) => (id.includes('-8841-') ? output : input) };
+    const gatt = { connect: async () => ({ getPrimaryService: async () => service }), disconnect: vi.fn() };
+    const dots = new Uint8Array(WIDTH * 250);
+    expect(await settle(printBle({ gatt } as unknown as BluetoothDevice, dots, ignore))).toContain(expected);
+    expect(sent).toEqual([...buildBlocks(dots, 250)[0]!, ...STATUS]);
+    expect(gatt.disconnect).toHaveBeenCalledOnce();
+  },
+);
