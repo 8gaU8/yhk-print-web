@@ -69,3 +69,7 @@ pnpm build
 ```
 
 `dist/`に静的ファイルができます。どのフォルダに置いても動きます。`main`にpushすると、テストとビルドのあとGitHub Pagesに公開されます。
+
+## ライセンス
+
+[MIT](LICENSE)
