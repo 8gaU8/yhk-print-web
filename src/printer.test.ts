@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import { describeBattery, printBle, printUsb, readVoltageBle, readVoltageUsb } from './printer.ts';
+import { connectBle, describeBattery, printUsb, readVoltageUsb } from './printer.ts';
 import { buildBlocks, type Dots, toDots, WIDTH } from './raster.ts';
 
 const REPLY = 'HV=V1.0A,SV=V1.01,VOLT=4022mv,DPI=384,';
@@ -91,19 +91,20 @@ test('USB sends no image to a device that does not identify itself', async () =>
 function fakeBle(reply: string) {
   const sent: number[] = [];
   const input = Object.assign(new EventTarget(), { value: undefined as DataView | undefined, startNotifications: async () => {} });
+  const receive = (text: string) => {
+    input.value = bytes(text);
+    input.dispatchEvent(new Event('characteristicvaluechanged'));
+  };
   const output = {
     writeValueWithResponse: async (data: Uint8Array) => {
       expect(data.length).toBeLessThanOrEqual(180);
       sent.push(...data);
-      if (reply && STATUS.every((byte, i) => sent.at(i - 3) === byte)) {
-        input.value = bytes(reply);
-        input.dispatchEvent(new Event('characteristicvaluechanged'));
-      }
+      if (reply && STATUS.every((byte, i) => sent.at(i - 3) === byte)) receive(reply);
     },
   };
   const service = { getCharacteristic: async (id: string) => (id.includes('-8841-') ? output : input) };
   const gatt = { connect: async () => ({ getPrimaryService: async () => service }), disconnect: vi.fn() };
-  return { device: { gatt } as unknown as BluetoothDevice, sent, gatt };
+  return { device: { gatt } as unknown as BluetoothDevice, sent, gatt, receive };
 }
 
 test.each([[REPLY, '4.022 V'], ['err:\u0080', '完了の返事'], ['', '完了の返事']])(
@@ -111,18 +112,34 @@ test.each([[REPLY, '4.022 V'], ['err:\u0080', '完了の返事'], ['', '完了�
   async (reply, expected) => {
     const { device, sent, gatt } = fakeBle(reply);
     const dots = new Uint8Array(WIDTH * 250);
-    expect(await settle(printBle(device, dots, ignore))).toContain(expected);
+    const connection = await connectBle(device);
+    expect(await settle(connection.print(dots, ignore))).toContain(expected);
     expect(sent).toEqual([...buildBlocks(dots, 250)[0]!, ...STATUS]);
-    expect(gatt.disconnect).toHaveBeenCalledOnce();
+    // Only a failure ends the connection.
+    expect(gatt.disconnect).toHaveBeenCalledTimes(reply === REPLY ? 0 : 1);
   },
 );
+
+test('a kept Bluetooth connection prints repeatedly and ignores what arrived in between', async () => {
+  const { device, sent, gatt, receive } = fakeBle(REPLY);
+  const connection = await connectBle(device);
+  const dots = new Uint8Array(WIDTH * 8);
+  expect(await settle(connection.print(dots, ignore))).toBe('4.022 V');
+  receive('err:');
+  expect(await settle(connection.print(dots, ignore))).toBe('4.022 V');
+  const job = [...buildBlocks(dots, 8)[0]!, ...STATUS];
+  expect(sent).toEqual([...job, ...job]);
+  expect(gatt.disconnect).not.toHaveBeenCalled();
+  connection.disconnect();
+  expect(gatt.disconnect).toHaveBeenCalledOnce();
+});
 
 test('reading the voltage sends nothing but the status query', async () => {
   const usb = fakeUsb(0);
   expect(await settle(readVoltageUsb(usb.device))).toBe('4.022 V');
   expect(usb.sent.map((data) => [...data])).toEqual([STATUS]);
   const ble = fakeBle(REPLY);
-  expect(await settle(readVoltageBle(ble.device))).toBe('4.022 V');
+  expect(await settle((await connectBle(ble.device)).readVoltage())).toBe('4.022 V');
   expect(ble.sent).toEqual(STATUS);
 });
 

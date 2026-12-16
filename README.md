@@ -35,6 +35,7 @@ node cli/main.ts photo.jpg --via ble              # 接続を指定（usb、ble�
 node cli/main.ts photo.jpg --rotate 90            # 時計回りに回転
 node cli/main.ts qr.png --no-dither               # 文字やQRコード向け
 node cli/main.ts photo.jpg --preview preview.png  # 印刷せず、仕上がりを画像で保存
+node cli/main.ts --connect                        # Bluetoothでつないだまま、入力した画像を次々に印刷
 node cli/main.ts --status                         # 印刷せず、電池の電圧を表示
 ```
 
@@ -43,6 +44,12 @@ node cli/main.ts --status                         # 印刷せず、電池の電�
 ```sh
 ln -s "$PWD/cli/main.ts" ~/.local/bin/yhk-print-node
 ```
+
+## Bluetoothの接続とランプ
+
+プリンターのランプは、Bluetoothでつながっている間は点灯し、切れると点滅します。Webページの「Bluetoothに接続」か、コマンドの`--connect`を使うと、切断するまで点灯したままになります。つないでいる間は、スマホなどほかの機器から接続できないことがあります。
+
+使わずに印刷した場合は、印刷が終わるたびに切断します。
 
 ## 電池の表示
 

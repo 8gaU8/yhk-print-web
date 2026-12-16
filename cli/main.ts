@@ -1,25 +1,27 @@
 #!/usr/bin/env node
+import { createInterface } from 'node:readline';
 import { parseArgs } from 'node:util';
 import {
   chooseBle,
+  connectBle,
   describeBattery,
   findUsb,
-  printBle,
   PrintError,
   printUsb,
-  readVoltageBle,
   readVoltageUsb,
 } from '../src/printer.ts';
 import { DOTS_PER_MM, WIDTH } from '../src/raster.ts';
 import { readImage, saveImage } from './image.ts';
 
 const USAGE = `使い方: yhk-print-node 画像 [オプション]
+        yhk-print-node --connect [--rotate 角度] [--no-dither]
         yhk-print-node --status [--via auto|usb|ble]
 
   --via auto|usb|ble      接続方法。autoはUSBがつながっていればUSB、なければBluetooth（既定）
   --rotate 0|90|180|270   時計回りの回転
   --no-dither             濃淡を点で表現しない。文字やQRコード向け
   --preview ファイル      印刷せず、仕上がりを画像で保存
+  --connect               Bluetoothでつないだまま、入力した画像を次々に印刷
   --status                印刷せず、電池の電圧を表示
   --help                  この説明を表示`;
 
@@ -33,13 +35,18 @@ function readArguments() {
       rotate: { type: 'string', default: '0' },
       'no-dither': { type: 'boolean', default: false },
       preview: { type: 'string' },
+      connect: { type: 'boolean', default: false },
       status: { type: 'boolean', default: false },
       help: { type: 'boolean', default: false },
     },
   });
   if (values.help) return null;
-  if (positionals.length !== (values.status ? 0 : 1)) {
+  if (values.connect && (values.status || values.preview || values.via === 'usb')) {
+    throw new PrintError('--connectは、--status、--preview、--via usbと一緒に使えません。');
+  }
+  if (positionals.length !== (values.status || values.connect ? 0 : 1)) {
     if (values.status) throw new PrintError('--statusに画像は指定できません。');
+    if (values.connect) throw new PrintError('--connectでは、つないだあとに画像を入力してください。');
     throw new PrintError('画像を1つ指定してください。使い方は --help で確認できます。');
   }
   if (!['auto', 'usb', 'ble'].includes(values.via)) throw new PrintError('--viaにはauto、usb、bleのどれかを指定してください。');
@@ -48,6 +55,8 @@ function readArguments() {
   }
   return { ...values, path: positionals[0] };
 }
+
+type Options = NonNullable<ReturnType<typeof readArguments>>;
 
 // Loaded only when needed: macOS may ask for Bluetooth permission as it starts.
 async function openBle(): Promise<BluetoothDevice> {
@@ -70,33 +79,78 @@ async function openUsb(via: string): Promise<USBDevice | undefined> {
   return device;
 }
 
+async function load(path: string, options: Options) {
+  const dots = await readImage(path, Number(options.rotate), !options['no-dither']);
+  const height = dots.length / WIDTH;
+  const size = `${WIDTH / DOTS_PER_MM} × ${Math.round(height / DOTS_PER_MM)} mm`;
+  if (!options.preview && height > MAX_HEIGHT) throw new PrintError(`画像が縦に長すぎます（${size}）。`);
+  return { dots, size };
+}
+
+function onProgress(fraction: number): void {
+  if (process.stdout.isTTY) process.stdout.write(`\r${Math.round(fraction * 100)}%${fraction === 1 ? '\n' : ''}`);
+}
+
+/** A path as typed, or as a terminal writes a dropped file: quoted or with escapes. */
+function cleanPath(line: string): string {
+  const path = line.trim();
+  const quoted = /^(['"])(.*)\1$/.exec(path);
+  return quoted ? quoted[2]! : path.replace(/\\(.)/g, '$1');
+}
+
+/** Stays connected, which keeps the printer's lamp lit, and prints each image entered. */
+async function printEntered(options: Options): Promise<void> {
+  const device = await openBle();
+  const connection = await connectBle(device);
+  console.log(`接続しました。${describeBattery(await connection.readVoltage(), 'ble')}`);
+  console.log('画像のパスを入力するか、ファイルをドラッグしてください。何も入力せずEnterを押すと終了します。');
+
+  const input = createInterface({ input: process.stdin, output: process.stdout, prompt: '画像> ' });
+  let open = true;
+  let lost = false;
+  input.on('close', () => (open = false));
+  device.addEventListener('gattserverdisconnected', () => {
+    lost = true;
+    input.close();
+  });
+  input.prompt();
+  for await (const line of input) {
+    const path = cleanPath(line);
+    if (!path || lost) break;
+    const image = await load(path, options).catch((error: Error) => console.error(error.message));
+    if (image) {
+      const voltage = await connection.print(image.dots, onProgress);
+      console.log(`印刷しました（${image.size}）。${describeBattery(voltage, 'ble')}`);
+    }
+    if (open) input.prompt();
+  }
+  if (lost) throw new PrintError('Bluetoothの接続が切れました。');
+  connection.disconnect();
+  console.log('切断しました。');
+}
+
 async function main(): Promise<void> {
   const options = readArguments();
   if (!options) return console.log(USAGE);
-  if (!options.path) {
-    const device = await openUsb(options.via);
-    const voltage = device ? await readVoltageUsb(device) : await readVoltageBle(await openBle());
-    return console.log(describeBattery(voltage, device ? 'usb' : 'ble'));
+  if (options.connect) return printEntered(options);
+
+  const image = options.path ? await load(options.path, options) : undefined;
+  if (image && options.preview) {
+    await saveImage(options.preview, image.dots);
+    return console.log(`${options.preview}に保存しました（${image.size}）。`);
   }
 
-  const dots = await readImage(options.path, Number(options.rotate), !options['no-dither']);
-  const height = dots.length / WIDTH;
-  const size = `${WIDTH / DOTS_PER_MM} × ${Math.round(height / DOTS_PER_MM)} mm`;
-  if (options.preview) {
-    await saveImage(options.preview, dots);
-    return console.log(`${options.preview}に保存しました（${size}）。`);
-  }
-  if (height > MAX_HEIGHT) throw new PrintError(`画像が縦に長すぎます（${size}）。`);
-
-  const onProgress = (fraction: number) => {
-    if (process.stdout.isTTY) process.stdout.write(`\r${Math.round(fraction * 100)}%${fraction === 1 ? '\n' : ''}`);
-  };
   const usbDevice = await openUsb(options.via);
-  console.log(`${usbDevice ? 'USB' : 'Bluetooth'}で印刷します（${size}）。`);
-  const voltage = usbDevice
-    ? await printUsb(usbDevice, dots, onProgress)
-    : await printBle(await openBle(), dots, onProgress);
-  console.log(`印刷しました。${describeBattery(voltage, usbDevice ? 'usb' : 'ble')}`);
+  if (image) console.log(`${usbDevice ? 'USB' : 'Bluetooth'}で印刷します（${image.size}）。`);
+  let voltage: number;
+  if (usbDevice) {
+    voltage = image ? await printUsb(usbDevice, image.dots, onProgress) : await readVoltageUsb(usbDevice);
+  } else {
+    const connection = await connectBle(await openBle());
+    voltage = image ? await connection.print(image.dots, onProgress) : await connection.readVoltage();
+    connection.disconnect();
+  }
+  console.log(`${image ? '印刷しました。' : ''}${describeBattery(voltage, usbDevice ? 'usb' : 'ble')}`);
 }
 
 try {

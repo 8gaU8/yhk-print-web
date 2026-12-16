@@ -1,6 +1,14 @@
 import { type ChangeEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { paintDots, renderImage, type Rotation } from './image.ts';
-import { chooseBle, chooseUsb, describeBattery, printBle, printUsb, type Progress } from './printer.ts';
+import {
+  type BleConnection,
+  chooseBle,
+  chooseUsb,
+  connectBle,
+  describeBattery,
+  printUsb,
+  type Progress,
+} from './printer.ts';
 import { type Dots, DOTS_PER_MM, WIDTH } from './raster.ts';
 
 type Status = { kind: 'busy' | 'done' | 'error'; text: string; progress?: number };
@@ -15,6 +23,7 @@ export function App() {
   const [rotation, setRotation] = useState<Rotation>(0);
   const [dither, setDither] = useState(true);
   const [status, setStatus] = useState<Status>();
+  const [connection, setConnection] = useState<BleConnection>(); // Kept open by the connect button.
   const bleDevice = useRef<BluetoothDevice>(null); // Remembered so reprints skip the chooser.
   const preview = useRef<HTMLCanvasElement>(null);
   const busy = status?.kind === 'busy';
@@ -62,6 +71,37 @@ export function App() {
     };
   }, [busy]);
 
+  /** Null if the chooser was cancelled. */
+  const openBle = async (): Promise<BleConnection | null> => {
+    const device = bleDevice.current ?? (await chooseBle(navigator.bluetooth));
+    if (!device) return null;
+    bleDevice.current = null; // Forget it on failure, so the next try asks again.
+    const opened = await connectBle(device);
+    bleDevice.current = device;
+    return opened;
+  };
+
+  const connect = async () => {
+    setStatus({ kind: 'busy', text: '接続しています…' });
+    try {
+      const opened = await openBle();
+      if (!opened) return setStatus(undefined);
+      // Also fires when the printer is switched off or out of range.
+      bleDevice.current?.addEventListener('gattserverdisconnected', () => setConnection(undefined), { once: true });
+      const voltage = await opened.readVoltage();
+      setConnection(opened);
+      setStatus({ kind: 'done', text: `接続しました。${describeBattery(voltage, 'ble')}` });
+    } catch (error) {
+      setStatus({ kind: 'error', text: messageOf(error) });
+    }
+  };
+
+  const disconnect = () => {
+    connection?.disconnect();
+    setConnection(undefined);
+    setStatus({ kind: 'done', text: '切断しました。' });
+  };
+
   const print = async (via: 'usb' | 'ble') => {
     if (!dots) return;
     const onProgress: Progress = (progress) => setStatus({ kind: 'busy', text: '印刷しています…', progress });
@@ -73,11 +113,10 @@ export function App() {
         if (!device) return setStatus(undefined);
         voltage = await printUsb(device, dots, onProgress);
       } else {
-        const device = bleDevice.current ?? (await chooseBle(navigator.bluetooth));
-        if (!device) return setStatus(undefined);
-        bleDevice.current = null; // Forget it on failure, so the next try asks again.
-        voltage = await printBle(device, dots, onProgress);
-        bleDevice.current = device;
+        const opened = connection ?? (await openBle());
+        if (!opened) return setStatus(undefined);
+        voltage = await opened.print(dots, onProgress);
+        if (!connection) opened.disconnect();
       }
       setStatus({ kind: 'done', text: `印刷しました。${describeBattery(voltage, via)}` });
     } catch (error) {
@@ -95,6 +134,11 @@ export function App() {
       <header>
         <h1>YHK Print</h1>
         <p>YHK-C304で画像を印刷</p>
+        {hasBle && (
+          <button type="button" disabled={busy} onClick={connection ? disconnect : connect}>
+            {connection ? 'Bluetoothを切断' : 'Bluetoothに接続'}
+          </button>
+        )}
       </header>
 
       <label className={image ? 'picker compact' : 'picker'}>

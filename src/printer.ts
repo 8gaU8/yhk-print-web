@@ -32,6 +32,10 @@ class Replies {
     this.#changed();
   }
 
+  clear(): void {
+    this.#text = '';
+  }
+
   /** Resolves with whatever arrived once the reply is complete or time is up. */
   next(timeoutMs: number): Promise<string> {
     return new Promise((resolve) => {
@@ -151,10 +155,30 @@ async function withUsb(device: USBDevice, job: (send: Send, voltage: number) => 
   }
 }
 
-async function withBle(device: BluetoothDevice, data: Uint8Array, onProgress: Progress): Promise<number> {
-  if (!device.gatt) throw new PrintError('このBluetooth機器には接続できません。');
-  try {
-    const server = await device.gatt.connect();
+/** An open Bluetooth connection. The printer's lamp stays lit until it ends. */
+export interface BleConnection {
+  /** Prints and resolves with the battery voltage measured at the end. */
+  print(dots: Dots, onProgress: Progress): Promise<number>;
+  readVoltage(): Promise<number>;
+  disconnect(): void;
+}
+
+/** Connects and stays connected until `disconnect` is called or a job fails. */
+export async function connectBle(device: BluetoothDevice): Promise<BleConnection> {
+  const { gatt } = device;
+  if (!gatt) throw new PrintError('このBluetooth機器には接続できません。');
+  // Also after a failed job: its late reply must not confirm the next one.
+  const orDisconnect = async <T,>(work: () => Promise<T>): Promise<T> => {
+    try {
+      return await work();
+    } catch (error) {
+      gatt.disconnect();
+      throw error;
+    }
+  };
+
+  return orDisconnect(async () => {
+    const server = await gatt.connect();
     const service = await server.getPrimaryService(BLE_SERVICE);
     const output = await service.getCharacteristic(BLE_WRITE);
     const input = await service.getCharacteristic(BLE_NOTIFY);
@@ -162,16 +186,23 @@ async function withBle(device: BluetoothDevice, data: Uint8Array, onProgress: Pr
     input.addEventListener('characteristicvaluechanged', () => input.value && replies.push(input.value));
     await input.startNotifications();
 
-    const message = new Uint8Array([...data, ...STATUS]);
-    for (let start = 0; start < message.length; start += BLE_CHUNK) {
-      // Unacknowledged writes overrun the printer and cut long images short.
-      await output.writeValueWithResponse(message.slice(start, start + BLE_CHUNK));
-      onProgress(Math.min(1, (start + BLE_CHUNK) / message.length));
-    }
-    return voltageIn(await replies.next(10_000 + message.length));
-  } finally {
-    device.gatt.disconnect();
-  }
+    const send = (data: Uint8Array, onProgress: Progress) =>
+      orDisconnect(async () => {
+        replies.clear();
+        const message = new Uint8Array([...data, ...STATUS]);
+        for (let start = 0; start < message.length; start += BLE_CHUNK) {
+          // Unacknowledged writes overrun the printer and cut long images short.
+          await output.writeValueWithResponse(message.slice(start, start + BLE_CHUNK));
+          onProgress(Math.min(1, (start + BLE_CHUNK) / message.length));
+        }
+        return voltageIn(await replies.next(10_000 + message.length));
+      });
+    return {
+      print: (dots, onProgress) => send(buildBlocks(dots, dots.length / WIDTH)[0]!, onProgress),
+      readVoltage: () => send(new Uint8Array(), () => {}),
+      disconnect: () => gatt.disconnect(),
+    };
+  });
 }
 
 /** Prints and resolves with the battery voltage measured at the end. */
@@ -185,10 +216,4 @@ export const printUsb = (device: USBDevice, dots: Dots, onProgress: Progress): P
     return voltage;
   });
 
-/** Prints and resolves with the battery voltage measured at the end. */
-export const printBle = (device: BluetoothDevice, dots: Dots, onProgress: Progress): Promise<number> =>
-  withBle(device, buildBlocks(dots, dots.length / WIDTH)[0]!, onProgress);
-
 export const readVoltageUsb = (device: USBDevice): Promise<number> => withUsb(device, async (_, voltage) => voltage);
-
-export const readVoltageBle = (device: BluetoothDevice): Promise<number> => withBle(device, new Uint8Array(), () => {});
