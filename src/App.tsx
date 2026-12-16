@@ -1,7 +1,7 @@
 import { type ChangeEvent, useEffect, useMemo, useRef, useState } from 'react';
-import { paintDots, renderImage, type Rotation } from './image';
-import { chooseBle, chooseUsb, printBle, printUsb, type Progress } from './printer';
-import { type Dots, DOTS_PER_MM, WIDTH } from './raster';
+import { paintDots, renderImage, type Rotation } from './image.ts';
+import { chooseBle, chooseUsb, printBle, printUsb, type Progress } from './printer.ts';
+import { type Dots, DOTS_PER_MM, WIDTH } from './raster.ts';
 
 type Status = { kind: 'busy' | 'done' | 'error'; text: string; progress?: number };
 
@@ -72,7 +72,7 @@ export function App() {
         if (!device) return setStatus(undefined);
         await printUsb(device, dots, onProgress);
       } else {
-        const device = bleDevice.current ?? (await chooseBle());
+        const device = bleDevice.current ?? (await chooseBle(navigator.bluetooth));
         if (!device) return setStatus(undefined);
         bleDevice.current = null; // Forget it on failure, so the next try asks again.
         await printBle(device, dots, onProgress);

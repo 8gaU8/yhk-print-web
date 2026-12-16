@@ -1,4 +1,4 @@
-import { buildBlocks, type Dots, WIDTH } from './raster';
+import { buildBlocks, type Dots, WIDTH } from './raster.ts';
 
 // Answered in order with "HV=...,VOLT=4022mv,DPI=384,", so a reply means everything
 // sent before it arrived. Lost data leaves the printer waiting, and silent.
@@ -59,11 +59,16 @@ function checkReply(reply: string): void {
 
 const isCancelled = (error: unknown) => error instanceof DOMException && error.name === 'NotFoundError';
 
-/** The plugged-in printer, asking for permission the first time. Null if cancelled. */
-export async function chooseUsb(): Promise<USBDevice | null> {
-  const known = (await navigator.usb.getDevices()).find(
+/** The plugged-in printer, if this program may already use it. */
+export async function findUsb(usb: USB): Promise<USBDevice | undefined> {
+  return (await usb.getDevices()).find(
     (device) => device.vendorId === USB_FILTER.vendorId && device.productId === USB_FILTER.productId,
   );
+}
+
+/** The plugged-in printer, asking for permission the first time. Null if cancelled. */
+export async function chooseUsb(): Promise<USBDevice | null> {
+  const known = await findUsb(navigator.usb);
   if (known) return known;
   try {
     return await navigator.usb.requestDevice({ filters: [USB_FILTER] });
@@ -73,12 +78,12 @@ export async function chooseUsb(): Promise<USBDevice | null> {
   }
 }
 
-export async function chooseBle(): Promise<BluetoothDevice | null> {
-  if ((await navigator.bluetooth.getAvailability?.()) === false) {
-    throw new PrintError('Bluetoothが使えません。オンになっているか、ブラウザに許可されているか確認してください。');
+export async function chooseBle(bluetooth: Bluetooth): Promise<BluetoothDevice | null> {
+  if ((await bluetooth.getAvailability?.()) === false) {
+    throw new PrintError('Bluetoothが使えません。オンになっているか、このアプリに許可されているか確認してください。');
   }
   try {
-    return await navigator.bluetooth.requestDevice({
+    return await bluetooth.requestDevice({
       filters: [{ namePrefix: 'YHK-', services: [BLE_ADVERTISED] }],
       optionalServices: [BLE_SERVICE],
     });

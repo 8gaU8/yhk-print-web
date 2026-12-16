@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import { printBle, printUsb } from './printer';
-import { buildBlocks, type Dots, toDots, WIDTH } from './raster';
+import { printBle, printUsb } from './printer.ts';
+import { buildBlocks, type Dots, toDots, WIDTH } from './raster.ts';
 
 const REPLY = 'HV=V1.0A,SV=V1.01,VOLT=4022mv,DPI=384,';
 const STATUS = [0x1e, 0x47, 0x03];

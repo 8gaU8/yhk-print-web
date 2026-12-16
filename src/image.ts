@@ -1,4 +1,4 @@
-import { type Dots, toDots, WIDTH } from './raster';
+import { type Dots, toDots, WIDTH } from './raster.ts';
 
 const MAX_HEIGHT = 16_000; // dots, 2 m; browsers refuse much taller canvases
 
