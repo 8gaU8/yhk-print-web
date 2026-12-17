@@ -57,16 +57,33 @@ test('dithering keeps the average brightness', () => {
   expect(dots.reduce((sum, dot) => sum + dot, 0) / dots.length).toBeCloseTo(0.25, 1);
 });
 
-test.each([0.5, 1, 1.5, 5])('halftone at %s mm keeps the brightness', (spacing) => {
-  for (const level of [0, 64, 128, 191, 255]) {
-    const dots = toDots(new Array(WIDTH * 792).fill([level, level, level, 255]).flat(), spacing);
-    const white = 255 * (1 - dots.reduce((sum, dot) => sum + dot, 0) / dots.length);
-    expect(Math.abs(white - level)).toBeLessThan(8); // 36 steps at 0.5 mm
+const whiteness = (dots: Dots) => 255 * (1 - dots.reduce((sum, dot) => sum + dot, 0) / dots.length);
+const flat = (level: number, rows: number) => new Array(WIDTH * rows).fill([level, level, level, 255]).flat();
+
+test.each([0.5, 1, 1.5, 5])('halftone at %s mm keeps the brightness at any angle', (spacing) => {
+  for (const angle of [0, 15, 45, 90]) {
+    for (const level of [0, 64, 128, 191, 255]) {
+      const white = whiteness(toDots(flat(level, 800), spacing, { angle }));
+      expect(Math.abs(white - level), `${angle}°, ${level}`).toBeLessThan(9); // 16 steps at 0.5 mm, 0°
+    }
   }
 });
 
+test('halftone angle turns the grid', () => {
+  const at = (angle: number) => toDots(flat(230, 32), 2, { angle });
+  // Upright, dots 16 apart sit along the top row; turned 45°, 16 * √2 = 22.6 apart.
+  expect([0, 8, 16].map((x) => at(0)[x])).toEqual([1, 0, 1]);
+  expect([0, 16, 23].map((x) => at(45)[x])).toEqual([1, 0, 1]);
+  expect([0, 8, 16].map((x) => at(90)[x])).toEqual([1, 0, 1]);
+});
+
+test('brightness scales every gray before the dots', () => {
+  expect([1, 1.5, 0.5].map((brightness) => toDots(flat(100, 1), 'plain', { brightness })[0])).toEqual([1, 0, 1]);
+  expect(Math.round(whiteness(toDots(flat(100, 100), 'dither', { brightness: 2 })) / 10)).toBe(20);
+});
+
 test('halftone makes separate dots on a diagonal grid', () => {
-  const dots = toDots(new Array(WIDTH * 22).fill([230, 230, 230, 255]).flat(), 1);
+  const dots = toDots(flat(230, 22), 1);
   expect([dots[0], dots[5], dots[11]]).toEqual([1, 0, 1]);
 });
 

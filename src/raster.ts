@@ -12,36 +12,62 @@ const FEED = [0x0a, 0x0a, 0x0a, 0x0a];
 /** How gray is shown: fine scattered dots, not at all, or round dots this many mm apart. */
 export type Tone = 'dither' | 'plain' | number;
 
-/** Thresholds for round dots on a 45 degree grid, as a square tile that holds two dots. */
-function halftoneTile(spacing: number): { size: number; tile: Uint8Array } {
-  const size = Math.round(spacing * DOTS_PER_MM * Math.SQRT2);
-  const turn = (2 * Math.PI) / size;
-  // Highest where a dot starts to grow. Rounded, so that equal heights compare equal.
-  const heights = Array.from({ length: size * size }, (_, i) => {
-    const [x, y] = [i % size, Math.floor(i / size)];
-    return Math.round((Math.cos((x + y) * turn) + Math.cos((x - y) * turn)) * 1e9);
+/** Adjustments made before reducing gray to dots. */
+export interface Look {
+  /** Multiplies every gray: above 1 prints lighter. */
+  brightness?: number;
+  /** Degrees the halftone grid is turned; it repeats every 90. */
+  angle?: number;
+}
+
+/**
+ * Thresholds for round dots `spacing` mm apart on a grid turned `angle` degrees, one per dot
+ * of a WIDTH wide image. Each dot is ranked by its height on the grid against a square of
+ * paper, so that every gray level blackens its exact share of the paper at any angle.
+ */
+function halftoneThresholds(rows: number, spacing: number, angle: number): Uint8Array {
+  const period = spacing * DOTS_PER_MM;
+  const [cos, sin] = [Math.cos((angle * Math.PI) / 180), Math.sin((angle * Math.PI) / 180)];
+  const key = (i: number) => {
+    const [x, y] = [i % WIDTH, Math.floor(i / WIDTH)];
+    const [u, v] = [(x * cos + y * sin) / period, (y * cos - x * sin) / period];
+    const [cellU, cellV] = [u - Math.floor(u), v - Math.floor(v)];
+    // Highest where a dot starts to grow. Rounded, so that equal heights compare equal.
+    const height = Math.round((Math.cos(2 * Math.PI * cellU) + Math.cos(2 * Math.PI * cellV)) * 1e6);
+    // Ties in order would form stripes, so the place in the cell scatters them.
+    const place = (Math.round(cellV * 64) % 64) * 64 + (Math.round(cellU * 64) % 64);
+    return height * 4096 + ((place * 37) % 4096);
+  };
+  const sample = Float64Array.from({ length: WIDTH * Math.min(rows, WIDTH) }, (_, i) => key(i)).sort();
+  /** How many keys of the sample are below `target`, or with `orEqual` not above it. */
+  const count = (target: number, orEqual: boolean) => {
+    let [low, high] = [0, sample.length];
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (sample[middle]! < target || (orEqual && sample[middle] === target)) low = middle + 1;
+      else high = middle;
+    }
+    return low;
+  };
+  return Uint8Array.from({ length: WIDTH * rows }, (_, i) => {
+    const target = key(i);
+    // The middle of this key's share, so that each step errs by at most half of it.
+    const share = (count(target, false) + count(target, true)) / 2 / sample.length;
+    return Math.min(255, 1 + Math.floor(share * 254)); // Rows past the sample can outrank it.
   });
-  // Ranking the heights makes every gray level blacken its exact share of the tile.
-  const tile = new Uint8Array(size * size);
-  const scatter = (index: number) => (index * 37) % tile.length; // Ties in order would form stripes.
-  const order = [...heights.keys()].sort((a, b) => heights[a]! - heights[b]! || scatter(a) - scatter(b));
-  order.forEach((index, rank) => (tile[index] = 1 + Math.floor((rank * 255) / tile.length)));
-  return { size, tile };
 }
 
 /** Reduce opaque RGBA pixels to black and white. */
-export function toDots(rgba: ArrayLike<number>, tone: Tone): Dots {
+export function toDots(rgba: ArrayLike<number>, tone: Tone, { brightness = 1, angle = 45 }: Look = {}): Dots {
   const dots = new Uint8Array(rgba.length / 4);
   const gray = new Float32Array(dots.length);
   for (let i = 0; i < gray.length; i++) {
-    gray[i] = 0.299 * rgba[i * 4]! + 0.587 * rgba[i * 4 + 1]! + 0.114 * rgba[i * 4 + 2]!;
+    const value = 0.299 * rgba[i * 4]! + 0.587 * rgba[i * 4 + 1]! + 0.114 * rgba[i * 4 + 2]!;
+    gray[i] = Math.min(255, value * brightness);
   }
   if (typeof tone === 'number') {
-    const { size, tile } = halftoneTile(tone);
-    return dots.map((_, i) => {
-      const [x, y] = [i % WIDTH, Math.floor(i / WIDTH)];
-      return gray[i]! < tile[(y % size) * size + (x % size)]! ? 1 : 0;
-    });
+    const thresholds = halftoneThresholds(dots.length / WIDTH, tone, angle);
+    return dots.map((_, i) => (gray[i]! < thresholds[i]! ? 1 : 0));
   }
   for (let i = 0; i < gray.length; i++) {
     const black = gray[i]! < 128;

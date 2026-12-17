@@ -31,6 +31,8 @@ export function App() {
   const [rotation, setRotation] = useState<Rotation>(0);
   const [tone, setTone] = useState<Tone>('dither');
   const [density, setDensity] = useState(DARKEST);
+  const [brightness, setBrightness] = useState(100); // percent
+  const [angle, setAngle] = useState(45);
   const [status, setStatus] = useState<Status>();
   const [connection, setConnection] = useState<BleConnection>(); // Kept open by the connect button.
   const bleDevice = useRef<BluetoothDevice>(null); // Remembered so reprints skip the chooser.
@@ -40,11 +42,11 @@ export function App() {
   const rendered = useMemo((): { dots?: Dots; error?: string } => {
     if (!image) return {};
     try {
-      return { dots: renderImage(image, rotation, tone) };
+      return { dots: renderImage(image, rotation, tone, { brightness: brightness / 100, angle }) };
     } catch (error) {
       return { error: messageOf(error) };
     }
-  }, [image, rotation, tone]);
+  }, [image, rotation, tone, brightness, angle]);
   const { dots } = rendered;
 
   useEffect(() => {
@@ -184,6 +186,34 @@ export function App() {
                   </option>
                 ))}
               </select>
+            </label>
+            {typeof tone === 'number' && (
+              <label>
+                網点の角度
+                <input
+                  type="range"
+                  min={0}
+                  max={90}
+                  step={5}
+                  value={angle}
+                  disabled={busy}
+                  onChange={(event) => setAngle(Number(event.target.value))}
+                />
+                <output>{angle}°</output>
+              </label>
+            )}
+            <label>
+              明るさ
+              <input
+                type="range"
+                min={50}
+                max={200}
+                step={5}
+                value={brightness}
+                disabled={busy}
+                onChange={(event) => setBrightness(Number(event.target.value))}
+              />
+              <output>{brightness}%</output>
             </label>
             <label>
               濃さ
