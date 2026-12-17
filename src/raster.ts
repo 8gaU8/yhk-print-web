@@ -4,7 +4,9 @@ export const DOTS_PER_MM = 8;
 /** One byte per dot, 1 = black, always WIDTH dots per row. */
 export type Dots = Uint8Array<ArrayBuffer>;
 
-const START = [0x1b, 0x40, 0x1d, 0x49, 0xf0, 0x0f]; // reset, then density 15
+const START = [0x1b, 0x40, 0x1d, 0x49, 0xf0]; // reset, then set the density to the byte that follows
+/** The darkest print density, and the default: higher values print the same. 0 is the lightest. */
+export const DARKEST = 31;
 const FEED = [0x0a, 0x0a, 0x0a, 0x0a];
 
 /** How gray is shown: fine scattered dots, not at all, or round dots this many mm apart. */
@@ -57,7 +59,7 @@ export function toDots(rgba: ArrayLike<number>, tone: Tone): Dots {
 }
 
 /** Split the dots into raster commands of at most `lines` rows. */
-export function buildBlocks(dots: Dots, lines: number): Uint8Array<ArrayBuffer>[] {
+export function buildBlocks(dots: Dots, lines: number, density = DARKEST): Uint8Array<ArrayBuffer>[] {
   const height = dots.length / WIDTH;
   const blocks = [];
   for (let top = 0; top < height; top += lines) {
@@ -68,7 +70,7 @@ export function buildBlocks(dots: Dots, lines: number): Uint8Array<ArrayBuffer>[
     }
     blocks.push(
       Uint8Array.from([
-        ...(top === 0 ? START : []),
+        ...(top === 0 ? [...START, density] : []),
         ...[0x1d, 0x76, 0x30, 0, WIDTH / 8, 0, rows & 0xff, rows >> 8],
         ...bits,
         ...(top + rows === height ? FEED : []),

@@ -74,8 +74,9 @@ test('blocks cover every row once, most significant bit first', () => {
   const dots: Dots = new Uint8Array(WIDTH * 250);
   dots[0] = dots[WIDTH * 249 + 383] = 1;
   const blocks = buildBlocks(dots, 120);
-  expect([...blocks[0]!.slice(0, 15)]).toEqual([0x1b, 0x40, 0x1d, 0x49, 0xf0, 15, 0x1d, 0x76, 0x30, 0, 48, 0, 120, 0, 0x80]);
+  expect([...blocks[0]!.slice(0, 15)]).toEqual([0x1b, 0x40, 0x1d, 0x49, 0xf0, 31, 0x1d, 0x76, 0x30, 0, 48, 0, 120, 0, 0x80]);
   expect(blocks.map((block) => block.length)).toEqual([6 + 8 + 5760, 8 + 5760, 8 + 480 + 4]);
+  expect(buildBlocks(dots, 120, 0)[0]![5]).toBe(0);
   expect([...blocks[2]!.slice(-5)]).toEqual([1, 10, 10, 10, 10]);
 });
 
@@ -126,8 +127,8 @@ test.each([[REPLY, '4.022 V'], ['err:\u0080', '完了の返事'], ['', '完了�
     const { device, sent, gatt } = fakeBle(reply);
     const dots = new Uint8Array(WIDTH * 250);
     const connection = await connectBle(device);
-    expect(await settle(connection.print(dots, ignore))).toContain(expected);
-    expect(sent).toEqual([...buildBlocks(dots, 250)[0]!, ...STATUS]);
+    expect(await settle(connection.print(dots, ignore, 8))).toContain(expected);
+    expect(sent).toEqual([...buildBlocks(dots, 250, 8)[0]!, ...STATUS]);
     // Only a failure ends the connection.
     expect(gatt.disconnect).toHaveBeenCalledTimes(reply === REPLY ? 0 : 1);
   },

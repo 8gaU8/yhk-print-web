@@ -35,6 +35,7 @@ node cli/main.ts photo.jpg --via ble              # 接続を指定（usb、ble�
 node cli/main.ts photo.jpg --rotate 90            # 時計回りに回転
 node cli/main.ts qr.png --no-dither               # 文字やQRコード向け
 node cli/main.ts photo.jpg --halftone 1           # 丸い網点で表現。数字は点の間隔（0.5〜5mm）
+node cli/main.ts photo.jpg --density 15           # 薄く印刷。0（最も薄い）〜31（最も濃い、既定）
 node cli/main.ts photo.jpg --preview preview.png  # 印刷せず、仕上がりを画像で保存
 node cli/main.ts --connect                        # Bluetoothでつないだまま、入力した画像を次々に印刷
 node cli/main.ts --status                         # 印刷せず、電池の電圧を表示

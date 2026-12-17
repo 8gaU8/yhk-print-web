@@ -10,17 +10,18 @@ import {
   printUsb,
   readVoltageUsb,
 } from '../src/printer.ts';
-import { DOTS_PER_MM, type Tone, WIDTH } from '../src/raster.ts';
+import { DARKEST, DOTS_PER_MM, type Tone, WIDTH } from '../src/raster.ts';
 import { readImage, saveImage } from './image.ts';
 
 const USAGE = `使い方: yhk-print-node 画像 [オプション]
-        yhk-print-node --connect [--rotate 角度] [--no-dither | --halftone 間隔]
+        yhk-print-node --connect [--rotate 角度] [--no-dither | --halftone 間隔] [--density 濃さ]
         yhk-print-node --status [--via auto|usb|ble]
 
   --via auto|usb|ble      接続方法。autoはUSBがつながっていればUSB、なければBluetooth（既定）
   --rotate 0|90|180|270   時計回りの回転
   --no-dither             濃淡を点で表現しない。文字やQRコード向け
   --halftone 間隔         丸い網点で表現。間隔は0.5〜5mmで、1前後が目安
+  --density 0〜31         印刷の濃さ。0が最も薄く、31が最も濃い（既定）
   --preview ファイル      印刷せず、仕上がりを画像で保存
   --connect               Bluetoothでつないだまま、入力した画像を次々に印刷
   --status                印刷せず、電池の電圧を表示
@@ -36,6 +37,7 @@ function readArguments() {
       rotate: { type: 'string', default: '0' },
       'no-dither': { type: 'boolean', default: false },
       halftone: { type: 'string' },
+      density: { type: 'string', default: String(DARKEST) },
       preview: { type: 'string' },
       connect: { type: 'boolean', default: false },
       status: { type: 'boolean', default: false },
@@ -62,8 +64,12 @@ function readArguments() {
   if (values.halftone !== undefined && values['no-dither']) {
     throw new PrintError('--halftoneと--no-ditherは一緒に使えません。');
   }
+  const density = Number(values.density);
+  if (!/^\d+$/.test(values.density) || density > DARKEST) {
+    throw new PrintError(`--densityには0から${DARKEST}の整数を指定してください。`);
+  }
   const tone: Tone = values.halftone !== undefined ? spacing : values['no-dither'] ? 'plain' : 'dither';
-  return { ...values, tone, path: positionals[0] };
+  return { ...values, tone, density, path: positionals[0] };
 }
 
 type Options = NonNullable<ReturnType<typeof readArguments>>;
@@ -129,7 +135,7 @@ async function printEntered(options: Options): Promise<void> {
     if (!path || lost) break;
     const image = await load(path, options).catch((error: Error) => console.error(error.message));
     if (image) {
-      const voltage = await connection.print(image.dots, onProgress);
+      const voltage = await connection.print(image.dots, onProgress, options.density);
       console.log(`印刷しました（${image.size}）。${describeBattery(voltage, 'ble')}`);
     }
     if (open) input.prompt();
@@ -154,10 +160,10 @@ async function main(): Promise<void> {
   if (image) console.log(`${usbDevice ? 'USB' : 'Bluetooth'}で印刷します（${image.size}）。`);
   let voltage: number;
   if (usbDevice) {
-    voltage = image ? await printUsb(usbDevice, image.dots, onProgress) : await readVoltageUsb(usbDevice);
+    voltage = image ? await printUsb(usbDevice, image.dots, onProgress, options.density) : await readVoltageUsb(usbDevice);
   } else {
     const connection = await connectBle(await openBle());
-    voltage = image ? await connection.print(image.dots, onProgress) : await connection.readVoltage();
+    voltage = image ? await connection.print(image.dots, onProgress, options.density) : await connection.readVoltage();
     connection.disconnect();
   }
   console.log(`${image ? '印刷しました。' : ''}${describeBattery(voltage, usbDevice ? 'usb' : 'ble')}`);

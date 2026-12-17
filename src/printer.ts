@@ -1,4 +1,4 @@
-import { buildBlocks, type Dots, WIDTH } from './raster.ts';
+import { buildBlocks, DARKEST, type Dots, WIDTH } from './raster.ts';
 
 // Answered in order with "HV=...,VOLT=4022mv,DPI=384,", so a reply means everything
 // sent before it arrived. Lost data leaves the printer waiting, and silent.
@@ -158,7 +158,7 @@ async function withUsb(device: USBDevice, job: (send: Send, voltage: number) => 
 /** An open Bluetooth connection. The printer's lamp stays lit until it ends. */
 export interface BleConnection {
   /** Prints and resolves with the battery voltage measured at the end. */
-  print(dots: Dots, onProgress: Progress): Promise<number>;
+  print(dots: Dots, onProgress: Progress, density?: number): Promise<number>;
   readVoltage(): Promise<number>;
   disconnect(): void;
 }
@@ -198,7 +198,7 @@ export async function connectBle(device: BluetoothDevice): Promise<BleConnection
         return voltageIn(await replies.next(10_000 + message.length));
       });
     return {
-      print: (dots, onProgress) => send(buildBlocks(dots, dots.length / WIDTH)[0]!, onProgress),
+      print: (dots, onProgress, density) => send(buildBlocks(dots, dots.length / WIDTH, density)[0]!, onProgress),
       readVoltage: () => send(new Uint8Array(), () => {}),
       disconnect: () => gatt.disconnect(),
     };
@@ -206,9 +206,9 @@ export async function connectBle(device: BluetoothDevice): Promise<BleConnection
 }
 
 /** Prints and resolves with the battery voltage measured at the end. */
-export const printUsb = (device: USBDevice, dots: Dots, onProgress: Progress): Promise<number> =>
+export const printUsb = (device: USBDevice, dots: Dots, onProgress: Progress, density = DARKEST): Promise<number> =>
   withUsb(device, async (send, voltage) => {
-    const blocks = buildBlocks(dots, USB_BLOCK_LINES);
+    const blocks = buildBlocks(dots, USB_BLOCK_LINES, density);
     for (const [index, block] of blocks.entries()) {
       voltage = await send(block, 15_000);
       onProgress((index + 1) / blocks.length);

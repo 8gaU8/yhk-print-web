@@ -9,7 +9,7 @@ import {
   printUsb,
   type Progress,
 } from './printer.ts';
-import { type Dots, DOTS_PER_MM, type Tone, WIDTH } from './raster.ts';
+import { DARKEST, type Dots, DOTS_PER_MM, type Tone, WIDTH } from './raster.ts';
 
 const TONES: [label: string, tone: Tone][] = [
   ['細かい点（写真向け）', 'dither'],
@@ -30,6 +30,7 @@ export function App() {
   const [image, setImage] = useState<ImageBitmap>();
   const [rotation, setRotation] = useState<Rotation>(0);
   const [tone, setTone] = useState<Tone>('dither');
+  const [density, setDensity] = useState(DARKEST);
   const [status, setStatus] = useState<Status>();
   const [connection, setConnection] = useState<BleConnection>(); // Kept open by the connect button.
   const bleDevice = useRef<BluetoothDevice>(null); // Remembered so reprints skip the chooser.
@@ -119,11 +120,11 @@ export function App() {
       if (via === 'usb') {
         const device = await chooseUsb();
         if (!device) return setStatus(undefined);
-        voltage = await printUsb(device, dots, onProgress);
+        voltage = await printUsb(device, dots, onProgress, density);
       } else {
         const opened = connection ?? (await openBle());
         if (!opened) return setStatus(undefined);
-        voltage = await opened.print(dots, onProgress);
+        voltage = await opened.print(dots, onProgress, density);
         if (!connection) opened.disconnect();
       }
       setStatus({ kind: 'done', text: `印刷しました。${describeBattery(voltage, via)}` });
@@ -183,6 +184,18 @@ export function App() {
                   </option>
                 ))}
               </select>
+            </label>
+            <label>
+              濃さ
+              <input
+                type="range"
+                min={0}
+                max={DARKEST}
+                value={density}
+                disabled={busy}
+                onChange={(event) => setDensity(Number(event.target.value))}
+              />
+              <output>{density}</output>
             </label>
           </div>
 
